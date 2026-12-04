@@ -1,0 +1,135 @@
+services:
+  gitea:
+    image: gitea/gitea:latest
+    container_name: gitea
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__server__DOMAIN=${HOST_ADDRESS}
+      - GITEA__server__ROOT_URL=http://${HOST_ADDRESS}:3000/
+      - GITEA__server__SSH_PORT=2222
+      - GITEA__security__ALLOWED_HOST_LIST=private,${HOST_ADDRESS}
+    ports:
+      - "3000:3000"
+      - "2222:22"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  gitea-init:
+    image: gitea/gitea:latest
+    container_name: gitea-init
+    restart: "no"
+    depends_on:
+      gitea:
+        condition: service_healthy
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA_WORK_DIR=/data/gitea
+      - GITEA_CUSTOM=/data/gitea
+      - HOST_ADDRESS=${HOST_ADDRESS}
+      - GITEA_ADMIN_USER=${GITEA_ADMIN_USER}
+      - GITEA_ADMIN_PASSWORD=${GITEA_ADMIN_PASSWORD}
+      - GITEA_ADMIN_EMAIL=${GITEA_ADMIN_EMAIL}
+    volumes:
+      - gitea-data:/data
+      - shared-config:/config
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ -f /config/drone.env ]; then
+          echo "OAuth config already exists, skipping initialization."
+          exit 0
+        fi
+
+        echo "Creating Gitea admin user..."
+        su-exec git gitea admin user create \
+          --config /data/gitea/conf/app.ini \
+          --username "$${GITEA_ADMIN_USER}" \
+          --password "$${GITEA_ADMIN_PASSWORD}" \
+          --email "$${GITEA_ADMIN_EMAIL}" \
+          --admin || true
+
+        echo "Creating Drone OAuth2 application in Gitea..."
+        RESPONSE=$$(curl -s -X POST "http://gitea:3000/api/v1/user/applications/oauth2" \
+          -u "$${GITEA_ADMIN_USER}:$${GITEA_ADMIN_PASSWORD}" \
+          -H "Content-Type: application/json" \
+          -d "{\"name\":\"Drone CI\",\"redirect_uris\":[\"http://$${HOST_ADDRESS}:8080/login\"],\"confidential_client\":true}")
+
+        CLIENT_ID=$$(printf '%s' "$$RESPONSE" | sed -n 's/.*"client_id":"\([^"]*\)".*/\1/p')
+        CLIENT_SECRET=$$(printf '%s' "$$RESPONSE" | sed -n 's/.*"client_secret":"\([^"]*\)".*/\1/p')
+
+        if [ -z "$$CLIENT_ID" ] || [ -z "$$CLIENT_SECRET" ]; then
+          echo "Failed to create OAuth2 app: $$RESPONSE"
+          exit 1
+        fi
+
+        cat <<EOF > /config/drone.env
+        export DRONE_GITEA_CLIENT_ID="$$CLIENT_ID"
+        export DRONE_GITEA_CLIENT_SECRET="$$CLIENT_SECRET"
+        EOF
+
+        echo "Gitea initialization complete."
+
+  drone-server:
+    image: drone/drone:2
+    container_name: drone-server
+    restart: unless-stopped
+    depends_on:
+      gitea-init:
+        condition: service_completed_successfully
+    environment:
+      - DRONE_GITEA_SERVER=http://${HOST_ADDRESS}:3000
+      - DRONE_RPC_SECRET=${DRONE_RPC_SECRET}
+      - DRONE_SERVER_HOST=${HOST_ADDRESS}:8080
+      - DRONE_SERVER_PROTO=http
+      - DRONE_USER_CREATE=username:${GITEA_ADMIN_USER},admin:true,token:${DRONE_ADMIN_TOKEN}
+    ports:
+      - "8080:80"
+    volumes:
+      - drone-data:/data
+      - shared-config:/config:ro
+    entrypoint: ["/bin/sh", "-c", ". /config/drone.env && exec /bin/drone-server"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  drone-runner:
+    image: drone/drone-runner-docker:1
+    container_name: drone-runner
+    restart: unless-stopped
+    depends_on:
+      drone-server:
+        condition: service_healthy
+    environment:
+      - DRONE_RPC_PROTO=http
+      - DRONE_RPC_HOST=drone-server
+      - DRONE_RPC_SECRET=${DRONE_RPC_SECRET}
+      - DRONE_RUNNER_CAPACITY=2
+      - DRONE_RUNNER_NAME=local-docker-runner
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /var/run/docker.sock || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  gitea-data:
+  drone-data:
+  shared-config:

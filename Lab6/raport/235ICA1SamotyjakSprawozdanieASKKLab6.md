@@ -22,13 +22,17 @@ Zaawansowane użycie Docker Compose: profiles, secrets, override files, multi-en
 
 #### 2. Wstęp teoretyczny
 
-[Opcjonalnie — krótkie wprowadzenie teoretyczne dotyczące omawianych technologii/narzędzi, np. czym jest Docker, wolumeny, sieci itp.]
+**Reverse proxy** 
 
-**Reverse proxy** (jeśli wcześniej nie opisano)
+Serwer, który pośredniczy w komunikacji między klientem i jednym lub wieloma serwerami przechwytując przychodzące zapytania. Jego głównym zadaniem jest ukrycie wewnętrznej struktury sieciowej przed dostępem z zewnątrz i obsługa SSL/TLS, żeby żaden z wewnętrznych serwerów nie musiał ręcznie zarządzać certyfikatami. Zazwyczaj zawiera również Load Balancer, który równolegle dystrybuuje zapytania między wewnętrznymi serwerami aby nie przeciążać pojedynczego serwera.
 
 **Monitoring**
 
-**docker-compose secrets**
+Proces ciągłego zbierania, analizowania i wyświetlania danych na temat statusu, wydajności i dostępności systemów i/lub aplikacji. Jego głównym zadaniem jest umożliwienie operatorom wglądu do tego, jak zachowuje się infrastruktura w czasie rzeczywistym i wykrywanie problemów. Zbiera metryki takie jak: użycie procesora i pamięci RAM, zajętość dysku lub czas wykonania zapytań. Kolekcjonuje i wyświetla logi systemów lub aplikacji. Aplikacje monitoringu często zawierają również system automatycznego powiadamiania przydatny do szybkiego reagowania na krytyczne błędy.
+
+**Docker Compose Secrets**
+
+Mechanizm służący do bezpiecznego przekazywania wrażliwych danych takich jak hasła, klucze API lub certyfikaty do kontenerów. Sekrety definiuje się w pliku `docker-compose.yaml`. W przeciwieństwie do danych wrażliwych przekazywanych przez pliki konfiguracyjne lub zmienne środowiskowe, sekrety montowane są jako tymczasowy plik w pamięci kontenera. Dzięki temu dane wrażliwe nie są w stanie wyciec przez polecenie `docker inspect`, logi lub system kontroli wersji. 
 
 ---
 
@@ -730,25 +734,124 @@ Rys. 6 - Pełny stos aplikacji uruchomiony.
 
 ##### Zadanie 1 — ELK Stack
 
-**Opis:** 
+**Opis:** Utworzono plik `docker-compose.yaml` zawierający stos: Elasticsearch, Logstash i Kibana wraz z healthcheckami, konfiguracją logów i kolejnością uruchamiania: Elasticsearch -> Logstash, Kibana. Skonfigurowano Elasticsearch jako jedyny węzeł, udostępniono jego porty, żeby 2 pozostałe usługi mogły się z nim komunikować, włączono autentykację i dla uproszczenia wyłączono weryfikację TLS. Skonfigurowano połączenie Logstasha z Elasticsearchem, porty na których ma nasłuchiwać i destynację, do której ma wysyłać dane (Elasticsearch). Skonfigurowano również połączenie Kibana z Elasticsearch. Na koniec zalogowano się do Kibana, wysłano sztuczne requesty do Logstasha i odczytano je z dashboarda utworzonego w Kibana.
 
 **Użyte polecenia:**
 
 ```zsh
+mkdir -p ~/VSCodes/ASKK-25988/Lab6/elk && cd ~/VSCodes/ASKK-25988/Lab6/elk
 
+docker-compose up -d
+
+# Zalogowanie się do Kibana
+http://localhost:5601
+
+# Symulowane requesty do Logstasha, część zakończona sukcesem a część niepowodzeniem
+for i in {1..20}; do
+  STATUS=$([ $((i % 5)) -eq 0 ] && echo 500 || echo 200)
+  LATENCY=$((RANDOM % 450 + 20))
+  echo "{\"service\":\"auth-api\",\"status\":$STATUS,\"latency_ms\":$LATENCY,\"endpoint\":\"/login\"}" | nc -w 1 localhost 5001
+done
+
+docker-compose down -v
 ```
 
 **Wynik działania:**
 
 ```zsh
+~/VSCodes/ASKK-25988/Lab6/11-django-react % mkdir -p ~/VSCodes/ASKK-25988/Lab6/elk && cd ~/VSCodes/ASKK-25988/Lab6/elk
+~/VSCodes/ASKK-25988/Lab6/elk %
 
+~/VSCodes/ASKK-25988/Lab6/elk % docker-compose up -d  
+[+] Running 6/6
+ ✔ Network elk_default            Created                                                                          0.0s 
+ ✔ Volume elk_es_data             Created                                                                          0.0s 
+ ✔ Container elasticsearch        Healthy                                                                         16.3s 
+ ✔ Container kibana               Started                                                                         16.6s 
+ ✔ Container logstash             Started                                                                         16.5s 
+ ✔ Container elasticsearch-setup  Started                                                                         16.6s
+
+~/VSCodes/ASKK-25988/Lab6/elk % for i in {1..20}; do
+  STATUS=$([ $((i % 5)) -eq 0 ] && echo 500 || echo 200)
+  LATENCY=$((RANDOM % 450 + 20))
+  echo "{\"service\":\"auth-api\",\"status\":$STATUS,\"latency_ms\":$LATENCY,\"endpoint\":\"/login\"}" | nc -w 1 localhost 5001
+done
+
+~/VSCodes/ASKK-25988/Lab6/elk % docker-compose down -v
+[+] Running 6/6
+ ✔ Container logstash             Removed                                                                          1.4s 
+ ✔ Container elasticsearch-setup  Removed                                                                          0.0s 
+ ✔ Container kibana               Removed                                                                          0.9s 
+ ✔ Container elasticsearch        Removed                                                                          1.3s 
+ ✔ Volume elk_es_data             Removed                                                                          0.0s 
+ ✔ Network elk_default            Removed                                                                          0.2s
 ```
 
 **Screenshot:**
 
+![odfiltrowane rekordy z logstasha](image-6.png)
 
+Rys. 7 - Wysłane wcześniej requesty widocznie na dashboardzie w Kibana, odfiltrowane po statusie `500`.
 
-Rys. - .
+---
+
+##### Zadanie 2 — CI/CD lokalne
+
+**Opis:** Utworzono plik `docker-compose.yaml` z Gitea i Drone, następnie zarejestrowano aplikację Drone w Gitea, utworzono repozytorium, dodano skrypt automatyzacji `drone.yml` i przetestowano czy jego uruchomienie będzie monitorowalne w Drone.
+
+**Użyte polecenia:**
+
+```zsh
+mkdir -p ~/VSCodes/ASKK-25988/Lab6/local-ci-cd && cd ~/VSCodes/ASKK-25988/Lab6/local-ci-cd
+
+docker-compose up -d
+
+# Manualna autoryzacja Gitea dla Drone
+http://192.168.1.197:8080
+
+# Dodanie repozytorium i prostego pipeline w Gitea
+http://192.168.1.197:3000
+
+# Synchronizacja Drone z Gitea i aktywacja repozytorium
+http://192.168.1.197:8080
+
+docker-compose down -v
+```
+
+**Wynik działania:**
+
+```zsh
+~/VSCodes/ASKK-25988/Lab6/elk % mkdir -p ~/VSCodes/ASKK-25988/Lab6/local-ci-cd && cd ~/VSCodes/ASKK-25988/Lab6/local-ci-cd
+~/VSCodes/ASKK-25988/Lab6/local-ci-cd %
+
+~/VSCodes/ASKK-25988/Lab6/local-ci-cd % docker-compose up -d               
+[+] Running 8/8
+ ✔ Network local-ci-cd_default       Created                                                                       0.0s 
+ ✔ Volume local-ci-cd_drone-data     Created                                                                       0.0s 
+ ✔ Volume local-ci-cd_shared-config  Created                                                                       0.0s 
+ ✔ Volume local-ci-cd_gitea-data     Created                                                                       0.0s 
+ ✔ Container gitea                   Healthy                                                                       5.9s 
+ ✔ Container gitea-init              Exited                                                                        6.4s 
+ ✔ Container drone-server            Healthy                                                                      12.0s 
+ ✔ Container drone-runner            Started                                                                      12.1s
+
+~/VSCodes/ASKK-25988/Lab6/local-ci-cd % docker-compose down -v
+[+] Running 8/8
+ ✔ Container drone-runner            Removed                                                                       0.1s 
+ ✔ Container drone-server            Removed                                                                       1.2s 
+ ✔ Container gitea-init              Removed                                                                       0.0s 
+ ✔ Container gitea                   Removed                                                                       0.3s 
+ ✔ Volume local-ci-cd_drone-data     Removed                                                                       0.0s 
+ ✔ Volume local-ci-cd_gitea-data     Removed                                                                       0.0s 
+ ✔ Volume local-ci-cd_shared-config  Removed                                                                       0.0s 
+ ✔ Network local-ci-cd_default       Removed                                                                       0.2s
+```
+
+**Screenshot:**
+
+![skonfigurowany drone](image-7.png)
+
+Rys. 8 - Drone skonfigurowany do współpracy z Gitea.
 
 ---
 
@@ -757,19 +860,327 @@ Rys. - .
 ##### Dockerfile
 
 ```dockerfile
-# [WKLEJ TUTAJ ZAWARTOŚĆ PLIKU Dockerfile]
+# - brak -
 ```
 
 ##### docker-compose.yaml
 
+##### Zadanie 1
+
 ```yaml
-# [WKLEJ TUTAJ ZAWARTOŚĆ PLIKU docker-compose.yaml]
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - ./elasticsearch/config/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:${ELASTIC_PASSWORD} http://localhost:9200/_cluster/health | grep -vq '\"status\":\"red\"'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+  
+  elasticsearch-setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    container_name: elasticsearch-setup
+    restart: "no"
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    command: >
+      bash -c '
+        echo "Setting kibana_system password...";
+        until curl -s -X POST -u "elastic:${ELASTIC_PASSWORD}" \
+          -H "Content-Type: application/json" \
+          -d "{\"password\":\"${KIBANA_SYSTEM_PASSWORD}\"}" \
+          "http://elasticsearch:9200/_security/user/kibana_system/_password" | grep -q "{}"; do
+          sleep 2;
+        done;
+        echo "kibana_system password set successfully.";
+      '
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${ELASTIC_VERSION}
+    container_name: logstash
+    restart: unless-stopped
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      - "5044:5044"
+      - "5001:5000/tcp"
+      - "5001:5000/udp"
+    logging: *default-logging
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9600/_node/stats | grep -q '\"status\":\"green\"'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    container_name: kibana
+    restart: unless-stopped
+    environment:
+      - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
+    volumes:
+      - ./kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+    ports:
+      - "5601:5601"
+    logging: *default-logging
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -I http://localhost:5601/api/status | grep -q 'HTTP/1.1 200'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+volumes:
+  es_data:
+```
+
+##### Zadanie 2
+
+```yaml
+services:
+  gitea:
+    image: gitea/gitea:latest
+    container_name: gitea
+    restart: unless-stopped
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__server__DOMAIN=${HOST_ADDRESS}
+      - GITEA__server__ROOT_URL=http://${HOST_ADDRESS}:3000/
+      - GITEA__server__SSH_PORT=2222
+      - GITEA__security__ALLOWED_HOST_LIST=private,${HOST_ADDRESS}
+    ports:
+      - "3000:3000"
+      - "2222:22"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  gitea-init:
+    image: gitea/gitea:latest
+    container_name: gitea-init
+    restart: "no"
+    depends_on:
+      gitea:
+        condition: service_healthy
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA_WORK_DIR=/data/gitea
+      - GITEA_CUSTOM=/data/gitea
+      - HOST_ADDRESS=${HOST_ADDRESS}
+      - GITEA_ADMIN_USER=${GITEA_ADMIN_USER}
+      - GITEA_ADMIN_PASSWORD=${GITEA_ADMIN_PASSWORD}
+      - GITEA_ADMIN_EMAIL=${GITEA_ADMIN_EMAIL}
+    volumes:
+      - gitea-data:/data
+      - shared-config:/config
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ -f /config/drone.env ]; then
+          echo "OAuth config already exists, skipping initialization."
+          exit 0
+        fi
+
+        echo "Creating Gitea admin user..."
+        su-exec git gitea admin user create \
+          --config /data/gitea/conf/app.ini \
+          --username "$${GITEA_ADMIN_USER}" \
+          --password "$${GITEA_ADMIN_PASSWORD}" \
+          --email "$${GITEA_ADMIN_EMAIL}" \
+          --admin || true
+
+        echo "Creating Drone OAuth2 application in Gitea..."
+        RESPONSE=$$(curl -s -X POST "http://gitea:3000/api/v1/user/applications/oauth2" \
+          -u "$${GITEA_ADMIN_USER}:$${GITEA_ADMIN_PASSWORD}" \
+          -H "Content-Type: application/json" \
+          -d "{\"name\":\"Drone CI\",\"redirect_uris\":[\"http://$${HOST_ADDRESS}:8080/login\"],\"confidential_client\":true}")
+
+        CLIENT_ID=$$(printf '%s' "$$RESPONSE" | sed -n 's/.*"client_id":"\([^"]*\)".*/\1/p')
+        CLIENT_SECRET=$$(printf '%s' "$$RESPONSE" | sed -n 's/.*"client_secret":"\([^"]*\)".*/\1/p')
+
+        if [ -z "$$CLIENT_ID" ] || [ -z "$$CLIENT_SECRET" ]; then
+          echo "Failed to create OAuth2 app: $$RESPONSE"
+          exit 1
+        fi
+
+        cat <<EOF > /config/drone.env
+        export DRONE_GITEA_CLIENT_ID="$$CLIENT_ID"
+        export DRONE_GITEA_CLIENT_SECRET="$$CLIENT_SECRET"
+        EOF
+
+        echo "Gitea initialization complete."
+
+  drone-server:
+    image: drone/drone:2
+    container_name: drone-server
+    restart: unless-stopped
+    depends_on:
+      gitea-init:
+        condition: service_completed_successfully
+    environment:
+      - DRONE_GITEA_SERVER=http://${HOST_ADDRESS}:3000
+      - DRONE_RPC_SECRET=${DRONE_RPC_SECRET}
+      - DRONE_SERVER_HOST=${HOST_ADDRESS}:8080
+      - DRONE_SERVER_PROTO=http
+      - DRONE_USER_CREATE=username:${GITEA_ADMIN_USER},admin:true,token:${DRONE_ADMIN_TOKEN}
+    ports:
+      - "8080:80"
+    volumes:
+      - drone-data:/data
+      - shared-config:/config:ro
+    entrypoint: ["/bin/sh", "-c", ". /config/drone.env && exec /bin/drone-server"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  drone-runner:
+    image: drone/drone-runner-docker:1
+    container_name: drone-runner
+    restart: unless-stopped
+    depends_on:
+      drone-server:
+        condition: service_healthy
+    environment:
+      - DRONE_RPC_PROTO=http
+      - DRONE_RPC_HOST=drone-server
+      - DRONE_RPC_SECRET=${DRONE_RPC_SECRET}
+      - DRONE_RUNNER_CAPACITY=2
+      - DRONE_RUNNER_NAME=local-docker-runner
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /var/run/docker.sock || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  gitea-data:
+  drone-data:
+  shared-config:
 ```
 
 ##### Inne pliki
 
+##### Zadanie 1
+
+.env
 ```
-# [WKLEJ TUTAJ ZAWARTOŚĆ INNYCH ISTOTNYCH PLIKÓW, NP. .env, nginx.conf ITP.]
+ELASTIC_VERSION=8.17.0
+ELASTIC_PASSWORD=elasticsecret
+KIBANA_SYSTEM_PASSWORD=kibanasecret
+```
+
+elasticsearch/config/elasticsearch.yml
+```yaml
+cluster.name: "docker-cluster"
+network.host: 0.0.0.0
+discovery.type: single-node
+
+xpack.security.enabled: true
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false
+```
+
+kibana/config/kibana.yml
+```yaml
+server.name: kibana
+server.host: 0.0.0.0
+elasticsearch.hosts: [ "http://elasticsearch:9200" ]
+elasticsearch.username: "kibana_system"
+elasticsearch.password: "${KIBANA_SYSTEM_PASSWORD}
+```
+
+logstash/config/logstash.yml
+```yaml
+http.host: "0.0.0.0"
+xpack.monitoring.enabled: true
+xpack.monitoring.elasticsearch.hosts: [ "http://elasticsearch:9200" ]
+xpack.monitoring.elasticsearch.username: "elastic"
+xpack.monitoring.elasticsearch.password: "${ELASTIC_PASSWORD}"
+```
+
+logstash/pipeline/logstash.conf
+```conf
+input {
+  beats {
+    port => 5044
+  }
+  tcp {
+    port => 5000
+    codec => json_lines
+  }
+}
+
+filter {
+  # Add parsing rules here (e.g., grok, mutate, date)
+}
+
+output {
+  elasticsearch {
+    hosts => ["http://elasticsearch:9200"]
+    user => "elastic"
+    password => "${ELASTIC_PASSWORD}"
+    index => "logstash-%{+YYYY.MM.dd}"
+  }
+}
+```
+
+##### Zadanie 2
+
+.env
+```
+HOST_ADDRESS=192.168.1.197
+GITEA_ADMIN_USER=gitea_admin
+GITEA_ADMIN_PASSWORD=gitea_admin_secret
+GITEA_ADMIN_EMAIL=admin@example.local
+DRONE_RPC_SECRET=drone-rpc-secret
+DRONE_ADMIN_TOKEN=dron-admin-token
 ```
 
 ---
@@ -778,18 +1189,17 @@ Rys. - .
 
 | Problem | Rozwiązanie |
 |---------|-------------|
-| te same hosty przy load balancingu | [JAK ZOSTAŁ ROZWIĄZANY] |
-| aplikacja frontend się nie uruchomiła | usunięcie package-lock i node modules żeby zostały wygenerowane na nowo |
+| Podczas wysyłania zapytań w ćwiczeniu 3.1 na serwer Nginx zwracane były te same hosty mimo load balancingu. Mimo tego, że kontener `app` zwracał wyniki z 3 różnych hostów to adresy IP dwóch pozostałych hostów były ignorowane, ponieważ kontener `app` został przeskalowany po tym jak uruchomiony został serwer Nginx. W wyniku tego Nginx już zapisał zcachowany adres IP dla kontenera `app` i go reużywał (Nginx tworzy wpisy DNS tylko raz na starcie). | Po przeskalowaniu kontenera `app` do 3 instancji wczytano na nowo konfigurację serwera Nginx poleceniem `docker compose exec nginx nginx -s reload`. |
+| Kontener aplikacji frontend w ćwiczeniu 7.1 nie uruchamiał się i wyświetlał błąd:<br/>`/usr/src/app/node_modules/rollup/dist/native.js:83`<br/>`throw new Error(`<br/>`^`</br>``Error: Cannot find module @rollup/rollup-linux-arm64-musl. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828). Please try `npm i` again after removing both package-lock.json and node_modules directory``.<br/> Problem okazał się zaciągnięty cały kod pochodzący z repozytorium z materiałami pomocnicznymi razem z plikiem `package-lock.json`, który zawierał opcjonalne zależności dla specyficznego systemu operacyjnego, na którym został wygenerowany natomiast brakowało mu pewnych zależności, których wymaga moja konfiguracja MacOS + Docker Desktop. Docker nie reewaluuje zależności jeśli widzi plik `lock` - zamiast tego w pełni ufa temu plikowi co do jego kompletności i niedoinstalowuje dodatkowych zależności. |  Rozwiązaniem problemu na mojej maszynie było usunięcie pliku `package-lock.json` i wygenerowanie go na nowo. |
 
 ---
 
 #### 6. Wnioski
 
-[Podsumowanie — czego się nauczyłeś/aś, jakie wnioski wynikają z przeprowadzonych ćwiczeń, co było najtrudniejsze, co najciekawsze.]
+W ramach laboratorium nauczyłem się konfigurować różne środowiska (dev/prod) z override files, używać profiles do warunkowego uruchamiania usług, konfigurować Nginx jako reverse proxy z load balancingiem, uruchamiać stos monitoringu (Prometheus + Grafana), zarządzać sekretami w Docker Compose i konfigurować logowanie kontenerów. W trakcie laboratorium pokazano jak ważne są override-files i profile dla aplikacji wielośrodowiskowych oraz pokazano znaczenie mechanizmu `secrets` dla bezpiecznego wstrzykiwania wrażliwych danych do kontenera. W trakcie laboratorium napotkano tylko 2 drobne problemy z cachowaniem DNS serwera Nginx i brakiem wszystkich zależności w pliku `package-lock.json`, które rozwiązano kolejno poprzez wczytanie na nowo konfiguracji Nginxa i wygenerowanie na nowo pliku `package-lock.json`. Najciekawszym okazał się proces skalowania aplikacji i testowania load balancingu.
 
 ---
 
 #### 7. Bibliografia / źródła
 
 - [Docker Documentation](https://docs.docker.com/)
-- [INNE WYKORZYSTANE ŹRÓDŁA]
