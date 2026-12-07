@@ -3,3 +3,5 @@ sprawozdanie_template.md
 **/raport/*.pdf
 node_modules/
 .vscode/
+*.log
+**/bootstrap/cache/
